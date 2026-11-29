@@ -53,7 +53,7 @@ def apply_consultation(record, result, release_stale=False):
     expected = {1: ('accepted', 'aceptado'), 2: ('rejected', 'rechazado'), 4: ('accepted_conditional', 'aceptado condicional')}
     code = result['codigo']
     if code not in expected:
-        return 'not_found' if code == 0 else 'processing'
+        return {0: 'not_found', 3: 'processing'}.get(code, 'inconclusive')
     target, text = expected[code]
     if (str(result.get('estado', '')).strip().casefold() != text or
             str(result.get('rnc', '')).strip() != (record.company.rnc or '').strip() or

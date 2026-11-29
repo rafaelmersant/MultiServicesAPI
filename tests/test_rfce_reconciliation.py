@@ -110,3 +110,77 @@ def test_active_checkout_is_not_unlocked():
         lock.return_value.select_related.return_value.get.return_value = row
         assert apply_consultation(row, result(), release_stale=True) == 'busy'
     row.save.assert_not_called()
+
+
+def test_http_204_uses_official_general_status_query_without_resend():
+    first, second = MagicMock(), MagicMock()
+    first.status_code = 204
+    second.status_code = 200
+    second.json.return_value = {'codigo':1, 'estado':'Aceptado', 'rncEmisor':'132018559',
+                                'ncfElectronico':'E320000001137', 'codigoSeguridad':'ab+c/d'}
+    with patch('ecf.dgii_rfce.requests.get', side_effect=[first, second]) as get, patch('ecf.dgii_rfce.requests.post') as post:
+        response = DGIIRFCEClient('prod').query_rfce(rnc='132018559', encf='E320000001137', security_code='ab+c/d', token='unit-token')
+    assert response['codigo'] == 1
+    assert response['encf'] == 'E320000001137'
+    assert get.call_args.args[0] == 'https://ecf.dgii.gov.do/ecf/consultaestado/api/consultas/estado'
+    assert get.call_args.kwargs['params']['codigoseguridad'] == 'ab+c/d'
+    post.assert_not_called()
+
+
+def test_both_services_204_remain_inconclusive_without_database_update():
+    empty = MagicMock(status_code=204)
+    with patch('ecf.dgii_rfce.requests.get', return_value=empty) as get:
+        response = DGIIRFCEClient('prod').query_rfce(rnc='132018559', encf='E320000001137', security_code='abcdef', token='unit-token')
+    assert get.call_count == 2
+    assert response['codigo'] is None
+    row = record()
+    assert apply_consultation(row, response) == 'inconclusive'
+    row.save.assert_not_called()
+
+
+def test_fallback_wrong_security_code_is_rejected():
+    first, second = MagicMock(status_code=204), MagicMock(status_code=200)
+    second.json.return_value = {'codigo':1, 'estado':'Aceptado', 'rncEmisor':'132018559',
+                                'ncfElectronico':'E320000001137', 'codigoSeguridad':'WRONG!'}
+    with patch('ecf.dgii_rfce.requests.get', side_effect=[first, second]), pytest.raises(DGIIReceptionError, match='seguridad'):
+        DGIIRFCEClient('prod').query_rfce(rnc='132018559', encf='E320000001137', security_code='abcdef', token='unit-token')
+
+
+def test_manual_query_action_reports_204_and_keeps_issuance_untouched():
+    from dataclasses import dataclass
+    from rest_framework.test import APIRequestFactory, force_authenticate
+    from ecf.views import ECFCompanyViewSet
+    @dataclass
+    class Config:
+        certificate_path: str = 'unused'
+        certificate_password: str = 'unused'
+        request_timeout_seconds: int = 30
+    row = record()
+    row.refresh_from_db = MagicMock()
+    request = APIRequestFactory().post('/query-rfce/', {}, format='json')
+    force_authenticate(request, user=SimpleNamespace(is_authenticated=True, role='Caja', company_id=1))
+    with (patch.object(ECFCompanyViewSet, 'get_object', return_value=row),
+          patch.object(ECFCompanyViewSet, 'get_serializer') as serializer,
+          patch('ecf.rfce_reconciliation.query_parameters', return_value=dict(rnc='132018559',encf=row.encf,security_code='abcdef')),
+          patch('ecf.rfce_reconciliation.apply_consultation', return_value='inconclusive'),
+          patch('ecf.workflow._settings_for_record', return_value=Config()),
+          patch('ecf.certificate.load_pkcs12'), patch('ecf.dgii_auth.DGIIAuthenticator'),
+          patch('ecf.dgii_rfce.DGIIRFCEClient') as client,
+          patch('ecf.views.ElectronicInvoice.objects.filter') as updates):
+        client.return_value.query_rfce.return_value = {'codigo':None,'http_status':204}
+        serializer.return_value.data = {'status':'ready'}
+        response = ECFCompanyViewSet.as_view({'post':'query_rfce'})(request)
+    assert response.status_code == 200
+    assert response.data['outcome'] == 'inconclusive'
+    assert 'HTTP 204' in response.data['message']
+    assert 'no se ha reenviado' in response.data['message']
+    client.return_value.send_rfce.assert_not_called()
+    assert set(updates.return_value.update.call_args.kwargs) == {'last_error'}
+
+
+def test_attempted_rfce_cannot_be_rebuilt_or_resigned():
+    from ecf.views import ECFCompanyViewSet
+    from rest_framework.exceptions import ValidationError
+    row = record()
+    with pytest.raises(ValidationError, match='intento'):
+        ECFCompanyViewSet().require_unsubmitted_rfce(row)

@@ -53,6 +53,22 @@ class DGIIRFCEClient:
             )
         except requests.RequestException as exc:
             raise DGIIReceptionError("No se pudo consultar el RFCE; no se ha reenviado.") from exc
+        fallback = response.status_code == 204
+        if fallback:
+            # The general status service also supports consumption RFCE.
+            mode = {'prod': 'ecf', 'cert': 'certecf', 'precert': 'testecf'}[self.environment]
+            try:
+                response = requests.get(
+                    f'https://ecf.dgii.gov.do/{mode}/consultaestado/api/consultas/estado',
+                    params={'rncemisor': rnc, 'ncfelectronico': encf, 'codigoseguridad': security_code},
+                    headers={'Accept': 'application/json', 'Authorization': f'Bearer {token}'},
+                    timeout=self.timeout_seconds, allow_redirects=False,
+                )
+            except requests.RequestException as exc:
+                raise DGIIReceptionError('Consulta RFCE sin contenido; tampoco se pudo confirmar con Consulta Estado. No se ha reenviado.') from exc
+            if response.status_code == 204:
+                return {'codigo': None, 'estado': 'Sin confirmación: ambas consultas devolvieron HTTP 204.',
+                        'rnc': rnc, 'encf': encf, 'http_status': 204}
         if response.status_code != 200:
             raise DGIIReceptionError(f"Consulta RFCE devolvió HTTP {response.status_code}; no se ha reenviado.")
         try:
@@ -64,6 +80,12 @@ class DGIIRFCEClient:
             raise DGIIReceptionError("La consulta RFCE no devolvió un resultado JSON válido.") from exc
         if code not in {0, 1, 2, 3, 4}:
             raise DGIIReceptionError("Código de consulta RFCE desconocido; revisar sin modificar.")
+        if fallback:
+            data['rnc'] = data.get('rncEmisor', '')
+            data['encf'] = data.get('ncfElectronico', '')
+            returned_security = data.get('codigoSeguridad')
+            if returned_security and returned_security != security_code:
+                raise DGIIReceptionError('Consulta Estado devolvió otro código de seguridad; no se modificó el comprobante.')
         if code != 0 and (str(data.get('rnc', '')).strip() != rnc or str(data.get('encf', '')).strip() != encf):
             raise DGIIReceptionError("La respuesta de consulta no corresponde al RNC/e-NCF solicitado.")
         data['codigo'] = code
@@ -76,6 +98,7 @@ class DGIIRFCEClient:
         base_url: str | None = None,
     ):
         environment = environment.strip().lower()
+        self.environment = environment
         if base_url:
             root = base_url.rstrip("/")
         else:

@@ -30,6 +30,7 @@ class ElectronicInvoiceSerializer(serializers.ModelSerializer):
             "has_unsigned_xml",
             "has_signed_xml",
             "has_rfce_xml",
+            "has_signed_rfce_xml",
             "has_representation_pdf",
             "representation_identity_current",
             "rfce_status",
@@ -73,6 +74,7 @@ class ElectronicInvoiceSerializer(serializers.ModelSerializer):
             "has_unsigned_xml",
             "has_signed_xml",
             "has_rfce_xml",
+            "has_signed_rfce_xml",
             "has_representation_pdf",
             "representation_identity_current",
             "rfce_status",
@@ -88,6 +90,7 @@ class ElectronicInvoiceSerializer(serializers.ModelSerializer):
     has_unsigned_xml = serializers.SerializerMethodField()
     has_signed_xml = serializers.SerializerMethodField()
     has_rfce_xml = serializers.SerializerMethodField()
+    has_signed_rfce_xml = serializers.SerializerMethodField()
     has_representation_pdf = serializers.SerializerMethodField()
 
     def get_has_payload(self, instance):
@@ -101,6 +104,9 @@ class ElectronicInvoiceSerializer(serializers.ModelSerializer):
 
     def get_has_rfce_xml(self, instance):
         return bool(instance.signed_rfce_xml or instance.rfce_xml)
+
+    def get_has_signed_rfce_xml(self, instance):
+        return bool(instance.signed_rfce_xml)
 
     def get_has_representation_pdf(self, instance):
         if not instance.representation_pdf:

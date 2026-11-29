@@ -50,4 +50,4 @@ class Command(BaseCommand):
                                           'encf': row.encf, 'resultado': outcome, **message}, ensure_ascii=False))
             self.stdout.flush()
         self.stdout.write(json.dumps(dict(counts), ensure_ascii=False))
-        self.stdout.write('not_found/processing/error/busy requieren revisión; NO se han reenviado ni marcado aceptados.')
+        self.stdout.write('not_found/processing/inconclusive/error/busy requieren revisión; NO se han reenviado ni marcado aceptados.')

@@ -330,6 +330,7 @@ class ECFCompanyViewSet(ModelViewSet):
         record = self.get_object()
         if record.status != ElectronicInvoice.Status.READY:
             raise ValidationError("Firma primero el e-CF tipo 32 asociado.")
+        self.require_unsubmitted_rfce(record)
         try:
             xml_data = build_rfce_from_signed_ecf(record)
         except ECFError as exc:
@@ -350,6 +351,7 @@ class ECFCompanyViewSet(ModelViewSet):
     @action(detail=True, methods=("post",), url_path="sign-rfce")
     def sign_rfce(self, request, pk=None):
         record = self.get_object()
+        self.require_unsubmitted_rfce(record)
         try:
             signed_xml = sign_rfce_record(record)
         except ECFError as exc:
@@ -358,6 +360,14 @@ class ECFCompanyViewSet(ModelViewSet):
         record.rfce_status = RFCEStatus.READY
         record.save(update_fields=("signed_rfce_xml", "rfce_status", "updated_at"))
         return Response(self.get_serializer(record).data)
+
+    def require_unsubmitted_rfce(self, record):
+        if record.rfce_status != RFCEStatus.DRAFT or record.rfce_sent_at:
+            raise ValidationError('El RFCE ya está firmado o tiene un intento de envío. Consulta su estado; no lo regeneres.')
+        if record.environment == 'prod':
+            from .recovery import transport_record
+            if transport_record(record, True):
+                raise ValidationError('Ya existe un intento de envío RFCE. Usa Consultar RFCE antes de continuar.')
 
     @action(detail=True, methods=("post",), url_path="send-rfce")
     def send_rfce(self, request, pk=None):
@@ -381,6 +391,44 @@ class ECFCompanyViewSet(ModelViewSet):
             },
             status=status.HTTP_202_ACCEPTED,
         )
+
+    @action(detail=True, methods=("post",), url_path="query-rfce")
+    def query_rfce(self, request, pk=None):
+        from dataclasses import replace
+        from .rfce_reconciliation import query_parameters, apply_consultation
+        from .workflow import _settings_for_record
+        from .certificate import load_pkcs12
+        from .dgii_auth import DGIIAuthenticator
+        from .dgii_rfce import DGIIRFCEClient
+        record = self.get_object()
+        try:
+            params = query_parameters(record)
+            # Keep this interactive query below the usual 30s web-worker limit.
+            config = replace(_settings_for_record(record, require_range=False), request_timeout_seconds=6)
+            certificate = load_pkcs12(config.certificate_path, config.certificate_password)
+            token = DGIIAuthenticator(config, certificate).authenticate().token
+            result = DGIIRFCEClient(environment=record.environment, timeout_seconds=6).query_rfce(**params, token=token)
+            outcome = apply_consultation(record, result, release_stale=True)
+            messages = {
+                'accepted': 'DGII confirmó la aceptación. No se reenvió el comprobante.',
+                'accepted_conditional': 'DGII confirmó aceptación condicional. Revisa los mensajes.',
+                'rejected': 'DGII confirmó el rechazo. Revisa el motivo antes de continuar.',
+                'not_found': 'DGII no encontró el comprobante. No se ha reenviado; requiere conciliación.',
+                'processing': 'DGII lo mantiene en proceso. Consulta nuevamente más tarde.',
+                'inconclusive': 'DGII devolvió HTTP 204 sin contenido. No confirma aceptación ni rechazo; no se ha reenviado.',
+                'busy': 'Existe un proceso activo. Espera antes de consultar nuevamente.',
+                'skip': 'El estado cambió mientras se consultaba; actualiza el listado.',
+            }
+            message = messages.get(outcome, 'Revisa el resultado de la consulta.')
+            if outcome in {'not_found', 'processing', 'inconclusive'}:
+                ElectronicInvoice.objects.filter(pk=record.pk, status__in=('ready', 'uncertain')).update(last_error=message)
+            record.refresh_from_db()
+            return Response({'record': self.get_serializer(record).data, 'message': message,
+                             'outcome': outcome, 'rfce_result': result})
+        except Exception as exc:
+            message = str(exc)[:2000]
+            ElectronicInvoice.objects.filter(pk=record.pk, status__in=('ready', 'uncertain')).update(last_error=message)
+            raise ValidationError({'rfce': message}) from exc
 
     @action(detail=True, methods=("post",), url_path="send")
     def send(self, request, pk=None):
