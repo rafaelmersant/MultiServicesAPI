@@ -824,16 +824,22 @@ def send_rfce_record(record: ElectronicInvoice) -> RFCEReceipt:
         )
     except Exception as exc:
         record.rfce_status = RFCEStatus.UNCERTAIN
-        record.rfce_status_text = "Resultado de recepción incierto; conciliar antes de reintentar."
+        record.rfce_status_text = "Envío incierto; conciliar"
+        record.last_error = "Resultado de recepción incierto; conciliar antes de reintentar."
+        if record.environment == ECFEnvironment.PROD:
+            record.status = ElectronicInvoice.Status.UNCERTAIN
         record.rfce_resolved_at = datetime.now().astimezone()
         record.save(
-            update_fields=("rfce_status", "rfce_status_text", "rfce_resolved_at", "updated_at")
+            update_fields=("status", "rfce_status", "rfce_status_text", "rfce_resolved_at", "last_error", "updated_at")
         )
-        raise ECFWorkflowError(record.rfce_status_text) from exc
+        raise ECFWorkflowError(record.last_error) from exc
 
     if receipt.encf and receipt.encf != record.encf:
         record.rfce_status = RFCEStatus.UNCERTAIN
-        record.rfce_status_text = "DGII devolvió un e-NCF RFCE distinto; concilia antes de continuar."
+        record.rfce_status_text = "e-NCF distinto; conciliar"
+        record.last_error = "DGII devolvió un e-NCF RFCE distinto; concilia antes de continuar."
+        if record.environment == ECFEnvironment.PROD:
+            record.status = ElectronicInvoice.Status.UNCERTAIN
         record.rfce_code = receipt.code
         record.rfce_messages = [
             {"codigo": message.code, "valor": message.value}
@@ -843,14 +849,14 @@ def send_rfce_record(record: ElectronicInvoice) -> RFCEReceipt:
         record.rfce_sent_at = datetime.now().astimezone()
         record.rfce_resolved_at = record.rfce_sent_at
         record.save(update_fields=(
-            "rfce_status", "rfce_status_text", "rfce_code", "rfce_messages",
+            "status", "last_error", "rfce_status", "rfce_status_text", "rfce_code", "rfce_messages",
             "rfce_sequence_used", "rfce_sent_at", "rfce_resolved_at", "updated_at",
         ))
         registry.mark_result(
             rnc=rnc, encf=record.encf, code=None, status="Respuesta e-NCF no coincide",
-            sequence_used=receipt.sequence_used, notes=record.rfce_status_text,
+            sequence_used=receipt.sequence_used, notes=record.last_error,
         )
-        raise ECFWorkflowError(record.rfce_status_text)
+        raise ECFWorkflowError(record.last_error)
 
     normalized = receipt.status.strip().casefold()
     if normalized == "aceptado":
