@@ -13,6 +13,28 @@ from .recovery import recovery_plan, transport_record
 from .workflow import ECFWorkflowError, _rfce_registry_for_environment
 
 
+def authorize_retry(record, consultation, actor):
+    """Enable, but do not send, an identical RFCE after operator confirmation."""
+    if consultation.get('codigo') != 0:
+        raise ECFWorkflowError('Solo se habilita el reintento con respuesta explícita No encontrado (código 0). Un HTTP 204 no basta.')
+    with transaction.atomic():
+        locked = ElectronicInvoice.objects.select_for_update().select_related('company').get(pk=record.pk)
+        if locked.checkout_in_progress and locked.updated_at >= timezone.now() - timedelta(minutes=10):
+            raise ECFWorkflowError('Existe un proceso activo. Espera antes de habilitar el reintento.')
+        if locked.signed_xml != record.signed_xml or locked.signed_rfce_xml != record.signed_rfce_xml:
+            raise ECFWorkflowError('El XML cambió durante la consulta; vuelve a consultar.')
+        params = query_parameters(locked)
+        _rfce_registry_for_environment('prod').authorize_not_found_retry(
+            rnc=params['rnc'], encf=params['encf'], signed_xml=locked.signed_rfce_xml.encode(),
+            consultation=consultation, actor=actor,
+        )
+        locked.status = locked.rfce_status = 'ready'
+        locked.last_error = ''
+        locked.checkout_in_progress = False
+        locked.save(update_fields=('status', 'rfce_status', 'last_error', 'checkout_in_progress', 'updated_at'))
+    return locked
+
+
 def query_parameters(record):
     # Reuses hash, issuer, document type, signed amount and transport checks.
     recovery_plan(record)

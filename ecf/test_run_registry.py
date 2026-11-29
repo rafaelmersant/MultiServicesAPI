@@ -165,13 +165,15 @@ class ECFTestRegistry:
         digest = sha256_hex(signed_xml)
         try:
             with self._connect() as db:
+                db.execute('BEGIN IMMEDIATE')
                 existing = db.execute(
                     "SELECT * FROM ecf_test_runs WHERE rnc = ? AND encf = ?",
                     (rnc, encf),
                 ).fetchone()
 
                 if existing is not None:
-                    if not (allow_rejected_retry and existing["status"] == "rejected"):
+                    authorized_retry = existing["status"] == "retry_authorized" and existing["xml_sha256"] == digest
+                    if not (authorized_retry or (allow_rejected_retry and existing["status"] == "rejected")):
                         raise DuplicateECFError(
                             f"e-NCF {encf} del RNC {rnc} ya está registrado "
                             f"con estado '{existing['status']}'. "
@@ -191,7 +193,7 @@ class ECFTestRegistry:
                             xml_sha256 = ?, track_id = NULL, dgii_code = NULL,
                             dgii_status = NULL, sequence_used = NULL, sent_at = NULL,
                             result_at = NULL, notes = ?, updated_at = ?
-                        WHERE rnc = ? AND encf = ? AND status = 'rejected'
+                        WHERE rnc = ? AND encf = ? AND status IN ('rejected', 'retry_authorized')
                         """,
                         (case_id, tipo_ecf, digest, notes or f"Reintento explícito; intento anterior archivado {now}", now, rnc, encf),
                     )
@@ -219,6 +221,37 @@ class ECFTestRegistry:
             )
             raise DuplicateECFError(detail + ". No se enviará nuevamente automáticamente.") from exc
         return self._to_record(row)
+
+    def authorize_not_found_retry(self, *, rnc, encf, signed_xml, consultation, actor):
+        """Operator-approved, identical-XML retry after a fresh DGII code 0.
+
+        This only enables a later send. It neither transmits XML nor changes
+        the historical attempt into a fictitious rejection.
+        """
+        if type(consultation.get('codigo')) is not int or consultation['codigo'] != 0 or not actor:
+            raise RegistryError('Se requiere consulta DGII No encontrado y operador identificado; HTTP 204 no basta.')
+        if any(word in str(consultation.get('estado', '')).casefold() for word in ('acept', 'rechaz')):
+            raise RegistryError('La consulta contiene un estado contradictorio; no se habilitó el reintento.')
+        if consultation.get('secuenciaUtilizada') is True:
+            raise RegistryError('DGII indica que la secuencia está utilizada; se requiere conciliación.')
+        if (consultation.get('rnc') not in (None, '', rnc) or consultation.get('encf') not in (None, '', encf)):
+            raise RegistryError('La consulta corresponde a otro RNC/e-NCF.')
+        digest, now = sha256_hex(signed_xml), utc_now()
+        with self._connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row = db.execute('SELECT * FROM ecf_test_runs WHERE rnc=? AND encf=?', (rnc, encf)).fetchone()
+            if row is None or row['status'] not in {'sending', 'unknown', 'retry_authorized'}:
+                raise DuplicateECFError('El intento no admite habilitar un reenvío; consultar y conciliar.')
+            if row['tipo_ecf'] != 'RFCE-32':
+                raise RegistryError('Este reintento controlado solo admite RFCE tipo 32.')
+            if row['xml_sha256'] != digest:
+                raise RegistryError('El XML cambió; no se autoriza reenviar un documento distinto.')
+            snapshot = dict(row)
+            snapshot['manual_retry'] = {'actor': actor, 'consultation': consultation, 'authorized_at': now}
+            db.execute('INSERT INTO ecf_test_run_history (rnc,encf,archived_at,record_json) VALUES (?,?,?,?)',
+                       (rnc, encf, now, json.dumps(snapshot, ensure_ascii=False)))
+            db.execute("UPDATE ecf_test_runs SET status='retry_authorized', notes=?, updated_at=? WHERE rnc=? AND encf=?",
+                       (json.dumps(snapshot['manual_retry'], ensure_ascii=False), now, rnc, encf))
 
     def mark_submitted(
         self,

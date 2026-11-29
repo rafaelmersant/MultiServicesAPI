@@ -86,7 +86,9 @@ class DGIIRFCEClient:
             returned_security = data.get('codigoSeguridad')
             if returned_security and returned_security != security_code:
                 raise DGIIReceptionError('Consulta Estado devolvió otro código de seguridad; no se modificó el comprobante.')
-        if code != 0 and (str(data.get('rnc', '')).strip() != rnc or str(data.get('encf', '')).strip() != encf):
+        returned_rnc, returned_encf = str(data.get('rnc') or '').strip(), str(data.get('encf') or '').strip()
+        if ((returned_rnc and returned_rnc != rnc) or (returned_encf and returned_encf != encf)
+                or (code != 0 and (not returned_rnc or not returned_encf))):
             raise DGIIReceptionError("La respuesta de consulta no corresponde al RNC/e-NCF solicitado.")
         data['codigo'] = code
         return data

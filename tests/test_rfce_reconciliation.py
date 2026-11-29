@@ -184,3 +184,26 @@ def test_attempted_rfce_cannot_be_rebuilt_or_resigned():
     row = record()
     with pytest.raises(ValidationError, match='intento'):
         ECFCompanyViewSet().require_unsubmitted_rfce(row)
+
+
+def test_enable_retry_changes_no_xml_or_sequence_and_does_not_send():
+    from ecf.rfce_reconciliation import authorize_retry
+    row = record()
+    original_xml, original_rfce, original_encf = row.signed_xml, row.signed_rfce_xml, row.encf
+    with (patch('ecf.rfce_reconciliation.transaction.atomic'),
+          patch('ecf.rfce_reconciliation.ElectronicInvoice.objects.select_for_update') as lock,
+          patch('ecf.rfce_reconciliation.query_parameters', return_value={'rnc':'132018559','encf':row.encf}),
+          patch('ecf.rfce_reconciliation._rfce_registry_for_environment') as registry,
+          patch('ecf.rfce_reconciliation.run_checkout') as checkout):
+        lock.return_value.select_related.return_value.get.return_value = row
+        authorize_retry(row, result(0, 'No encontrado'), 'operator@example.org')
+    assert row.status == row.rfce_status == 'ready'
+    assert (row.signed_xml, row.signed_rfce_xml, row.encf) == (original_xml, original_rfce, original_encf)
+    registry.return_value.authorize_not_found_retry.assert_called_once()
+    checkout.assert_not_called()
+
+
+def test_enable_retry_refuses_http_204():
+    from ecf.rfce_reconciliation import authorize_retry
+    with pytest.raises(ECFWorkflowError, match='204'):
+        authorize_retry(record(), {'codigo':None,'http_status':204}, 'operator@example.org')

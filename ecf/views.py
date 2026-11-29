@@ -394,6 +394,15 @@ class ECFCompanyViewSet(ModelViewSet):
 
     @action(detail=True, methods=("post",), url_path="query-rfce")
     def query_rfce(self, request, pk=None):
+        return self.consult_rfce(request, authorize_retry=False)
+
+    @action(detail=True, methods=("post",), url_path="authorize-rfce-retry")
+    def authorize_rfce_retry(self, request, pk=None):
+        if request.data.get('confirm_encf') != self.get_object().encf:
+            raise ValidationError('Confirma el e-NCF exacto para habilitar su reintento.')
+        return self.consult_rfce(request, authorize_retry=True)
+
+    def consult_rfce(self, request, authorize_retry=False):
         from dataclasses import replace
         from .rfce_reconciliation import query_parameters, apply_consultation
         from .workflow import _settings_for_record
@@ -408,6 +417,12 @@ class ECFCompanyViewSet(ModelViewSet):
             certificate = load_pkcs12(config.certificate_path, config.certificate_password)
             token = DGIIAuthenticator(config, certificate).authenticate().token
             result = DGIIRFCEClient(environment=record.environment, timeout_seconds=6).query_rfce(**params, token=token)
+            if authorize_retry:
+                from .rfce_reconciliation import authorize_retry as enable_retry
+                actor = str(getattr(request.user, 'email', '') or getattr(request.user, 'pk', ''))
+                record = enable_retry(record, result, actor)
+                return Response({'record': self.get_serializer(record).data, 'outcome': 'retry_authorized',
+                                 'message': 'Reintento habilitado tras nueva consulta No encontrado. Se conservó el intento anterior. Pulsa Enviar RFCE para reenviar exactamente el mismo XML y e-NCF; aún no se ha reenviado.'})
             outcome = apply_consultation(record, result, release_stale=True)
             messages = {
                 'accepted': 'DGII confirmó la aceptación. No se reenvió el comprobante.',
