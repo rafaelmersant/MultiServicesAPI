@@ -40,6 +40,35 @@ class RFCEReceipt:
 
 
 class DGIIRFCEClient:
+    def query_rfce(self, *, rnc: str, encf: str, security_code: str, token: str) -> dict:
+        """Official RFCE consultation: GET only, never a fiscal resubmission."""
+        if not all((rnc, encf, security_code, token)):
+            raise DGIIReceptionError("Faltan datos para consultar el RFCE.")
+        url = self.reception_url.replace('/recepcionfc/api/recepcion/ecf', '/consultarfce/api/Consultas/Consulta')
+        try:
+            response = requests.get(
+                url, params={'RNC_Emisor': rnc, 'ENCF': encf, 'Cod_Seguridad_eCF': security_code},
+                headers={'Accept': 'application/json', 'Authorization': f'Bearer {token}'},
+                timeout=self.timeout_seconds, allow_redirects=False,
+            )
+        except requests.RequestException as exc:
+            raise DGIIReceptionError("No se pudo consultar el RFCE; no se ha reenviado.") from exc
+        if response.status_code != 200:
+            raise DGIIReceptionError(f"Consulta RFCE devolvió HTTP {response.status_code}; no se ha reenviado.")
+        try:
+            data = response.json()
+            if not isinstance(data, dict):
+                raise ValueError('object required')
+            code = int(str(data.get('codigo', '')))
+        except (TypeError, ValueError) as exc:
+            raise DGIIReceptionError("La consulta RFCE no devolvió un resultado JSON válido.") from exc
+        if code not in {0, 1, 2, 3, 4}:
+            raise DGIIReceptionError("Código de consulta RFCE desconocido; revisar sin modificar.")
+        if code != 0 and (str(data.get('rnc', '')).strip() != rnc or str(data.get('encf', '')).strip() != encf):
+            raise DGIIReceptionError("La respuesta de consulta no corresponde al RNC/e-NCF solicitado.")
+        data['codigo'] = code
+        return data
+
     def __init__(
         self,
         environment: str = "precert",
