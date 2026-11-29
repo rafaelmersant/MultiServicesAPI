@@ -909,7 +909,8 @@ def send_rfce_record(record: ElectronicInvoice) -> RFCEReceipt:
         record.dgii_messages = record.rfce_messages
         record.sent_at = record.rfce_sent_at
         record.resolved_at = record.rfce_resolved_at
-        record.save(update_fields=("status", "dgii_code", "dgii_status", "dgii_messages", "sent_at", "resolved_at", "updated_at"))
+        record.last_error = ""
+        record.save(update_fields=("status", "dgii_code", "dgii_status", "dgii_messages", "sent_at", "resolved_at", "last_error", "updated_at"))
         try:
             link_accepted_sale(record)
         except ValueError as exc:
