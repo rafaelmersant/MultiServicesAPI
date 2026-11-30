@@ -1084,16 +1084,24 @@ def send_record(record: ElectronicInvoice) -> ReceptionResponse:
         else:
             _registry_for_environment(record.environment).require_accepted_reference(rnc=rnc, encf=reference)
 
+    stage = "cargar el certificado"
     try:
         certificate = load_pkcs12(config.certificate_path, config.certificate_password)
+        stage = "verificar la firma del XML"
         verify_xml_signature(signed_xml, certificate)
+        stage = "validar la estructura del XML"
         validate_xsd(signed_xml, _xsd_for_record(record))
+        stage = "autenticar con DGII"
         authenticator = DGIIAuthenticator(config, certificate)
         token = authenticator.authenticate().token
+    except ECFError as exc:
+        raise ECFWorkflowError(f"No se pudo {stage}: {exc}") from exc
     except Exception as exc:
-        if isinstance(exc, ECFWorkflowError):
-            raise
-        raise ECFWorkflowError("No se pudo verificar el XML firmado o autenticar con DGII.") from exc
+        import logging
+        logging.getLogger(__name__).exception("ECF_PRE_SEND_FAILED record=%s stage=%s", record.pk, stage)
+        raise ECFWorkflowError(
+            f"No se pudo {stage} ({type(exc).__name__}). Revisa ECF_PRE_SEND_FAILED en el log del servidor."
+        ) from exc
     registry = _registry_for_environment(record.environment)
     registry.reserve_send(
         rnc=rnc,

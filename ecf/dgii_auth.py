@@ -16,6 +16,19 @@ from .signing import sign_xml, verify_xml_signature
 logger = logging.getLogger(__name__)
 
 
+def _connection_error(exc, endpoint, timeout):
+    if isinstance(exc, requests.exceptions.SSLError):
+        reason = "Falló la verificación HTTPS/TLS; revisa los certificados de confianza y la fecha del servidor."
+    elif isinstance(exc, requests.exceptions.Timeout):
+        reason = f"Se agotó el tiempo de espera ({timeout} segundos)."
+    elif isinstance(exc, requests.exceptions.ConnectionError):
+        reason = "No se pudo establecer la conexión; revisa DNS, acceso a Internet y disponibilidad de DGII."
+    else:
+        reason = "La solicitud de red falló."
+    logger.warning("DGII_AUTH_NETWORK endpoint=%s error_type=%s", endpoint, type(exc).__name__, exc_info=True)
+    return DGIIAuthenticationError(f"No se pudo conectar con el endpoint de {endpoint}. {reason}")
+
+
 class DGIIAuthenticationError(ECFError):
     """Error durante la autenticación DGII."""
 
@@ -66,9 +79,7 @@ class DGIIAuthenticator:
             )
 
         except requests.RequestException as exc:
-            raise DGIIAuthenticationError(
-                "No se pudo conectar con el endpoint de semilla."
-            ) from exc
+            raise _connection_error(exc, "semilla", self.settings.request_timeout_seconds) from exc
 
         if response.status_code != 200:
             raise DGIIAuthenticationError(
@@ -174,9 +185,7 @@ class DGIIAuthenticator:
             )
 
         except requests.RequestException as exc:
-            raise DGIIAuthenticationError(
-                "No se pudo conectar con el endpoint de validación."
-            ) from exc
+            raise _connection_error(exc, "validación", self.settings.request_timeout_seconds) from exc
 
         if not response.ok:
             logger.error(

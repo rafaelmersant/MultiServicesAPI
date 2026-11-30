@@ -9,6 +9,9 @@ import django
 django.setup()
 import pytest
 from ecf.automatic_retry import retry_checkout_once
+from ecf.automatic_retry import retry_due
+from django.utils import timezone
+from datetime import timedelta
 
 
 @dataclass
@@ -21,6 +24,7 @@ class Config:
 def record():
     return SimpleNamespace(pk=1, company_id=1, invoice_id=3, encf='E320000001209', environment='prod',
         document_type='32', status='ready', rfce_status='ready', track_id=None, last_error='',
+        automatic_retry_count=0, automatic_retry_at=None,
         signed_xml='<ECF><MontoTotal>700.00</MontoTotal></ECF>', refresh_from_db=MagicMock())
 
 
@@ -41,9 +45,10 @@ def mocks():
         used[0] = True
         return 1
     claim.update.side_effect = once
+    claim.filter.return_value = claim
     pending = MagicMock()
     manager = stack.enter_context(patch('ecf.automatic_retry.ElectronicInvoice.objects.filter'))
-    manager.side_effect = lambda **kwargs: claim if 'automatic_retry_at__isnull' in kwargs else pending
+    manager.side_effect = lambda **kwargs: claim if 'automatic_retry_count' in kwargs else pending
     values['claim'], values['pending'], values['manager'] = claim, pending, manager
     return stack, values
 
@@ -69,6 +74,54 @@ def test_failed_retry_is_not_repeated_on_another_request():
         assert 'Ya se intentó' in retry_checkout_once(row)
     m['run_checkout'].assert_called_once()
     assert 'manual' not in str(m['claim'].update.call_args.kwargs)
+
+
+@pytest.mark.parametrize('count,minutes,due', [(0,1,False),(0,2,True),(1,4,False),(1,5,True),(2,10,True),(3,20,True),(4,30,True),(5,300,False)])
+def test_scheduled_retry_delays_and_limit(count, minutes, due):
+    row = record()
+    now = timezone.now()
+    row.automatic_retry_count = count
+    row.updated_at = row.automatic_retry_at = now - timedelta(minutes=minutes)
+    assert retry_due(row, now) is due
+
+
+def test_scheduled_retry_claims_previous_counter_and_preserves_xml():
+    row = record()
+    row.automatic_retry_count = 2
+    row.automatic_retry_at = timezone.now() - timedelta(minutes=11)
+    xml = row.signed_xml
+    stack, m = mocks()
+    with stack:
+        retry_checkout_once(row, scheduled=True)
+    assert m['manager'].call_args_list[0].kwargs['automatic_retry_count'] == 2
+    assert m['manager'].call_args_list[0].kwargs['automatic_retry_at'] == row.automatic_retry_at
+    m['run_checkout'].assert_called_once_with(row)
+    assert row.signed_xml == xml
+
+
+def test_scheduled_exhausted_never_contacts_dgii():
+    row = record()
+    row.automatic_retry_count = 5
+    stack, m = mocks()
+    with stack:
+        retry_checkout_once(row, scheduled=True)
+    m['manager'].assert_not_called()
+    m['DGIIAuthenticator'].assert_not_called()
+
+
+@pytest.mark.parametrize('status', ['submitted', 'processing'])
+def test_background_queries_trackid_without_resending(status):
+    row = record()
+    row.document_type = '31'
+    row.status = status
+    row.track_id = 'known-track'
+    row.automatic_retry_at = timezone.now() - timedelta(minutes=3)
+    stack, m = mocks()
+    with stack:
+        retry_checkout_once(row, scheduled=True)
+    m['query_record_result'].assert_called_once_with(row)
+    m['send_rfce_record'].assert_not_called()
+    m['run_checkout'].assert_not_called()
 
 
 @pytest.mark.parametrize('code,outcome', [(None,'inconclusive'),(3,'processing')])
