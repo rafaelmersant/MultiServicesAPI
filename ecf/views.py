@@ -126,6 +126,16 @@ class ECFCompanyViewSet(ModelViewSet):
                          "pending": record.status not in {"accepted", "accepted_conditional"} or not bool(record.representation_pdf),
                          "message": message or record.last_error or record.dgii_status or "Pendiente de respuesta DGII; continúa desde Facturación e-CF."})
 
+    @action(detail=True, methods=("post",), url_path="retry-checkout-once")
+    def retry_checkout_once(self, request, pk=None):
+        from .automatic_retry import retry_checkout_once
+        record = self.get_object()
+        message = retry_checkout_once(record)
+        record.refresh_from_db()
+        return Response({'record': self.get_serializer(record).data,
+                         'pending': record.status not in {'accepted', 'accepted_conditional'} or not bool(record.representation_pdf),
+                         'message': message})
+
     @action(detail=False, methods=("get",), url_path="sale-representation")
     def sale_representation(self, request):
         invoice_id = request.query_params.get("invoice", "")

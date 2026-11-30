@@ -746,7 +746,7 @@ def _require_primary_groups_before_rfce(record) -> None:
             )
 
 
-def send_rfce_record(record: ElectronicInvoice) -> RFCEReceipt:
+def send_rfce_record(record: ElectronicInvoice, *, authenticated_token=None, timeout_seconds=None) -> RFCEReceipt:
     if record.document_type != "32" or record.status != ElectronicInvoice.Status.READY:
         raise ECFWorkflowError("El RFCE requiere un e-CF tipo 32 firmado y listo.")
     if record.rfce_status != RFCEStatus.READY or not record.signed_rfce_xml:
@@ -757,6 +757,9 @@ def send_rfce_record(record: ElectronicInvoice) -> RFCEReceipt:
     _require_primary_groups_before_rfce(record)
 
     config = _settings_for_record(record)
+    if timeout_seconds is not None:
+        from dataclasses import replace
+        config = replace(config, request_timeout_seconds=timeout_seconds)
     if not record.xml_hash or not hmac.compare_digest(
         hashlib.sha256(signed_ecf).hexdigest(), record.xml_hash
     ):
@@ -765,8 +768,10 @@ def send_rfce_record(record: ElectronicInvoice) -> RFCEReceipt:
         (record.company.rnc or "").strip(), record.encf, "32"
     ):
         raise ECFWorkflowError("La identidad del e-CF firmado asociado no coincide con el registro.")
+    stage = "cargar el certificado"
     try:
         certificate = load_pkcs12(config.certificate_path, config.certificate_password)
+        stage = "verificar la firma y estructura del e-CF/RFCE"
         verify_xml_signature(signed_ecf, certificate)
         validate_xsd(signed_ecf, _xsd_for_record(record))
         verify_xml_signature(signed_rfce, certificate)
@@ -795,11 +800,14 @@ def send_rfce_record(record: ElectronicInvoice) -> RFCEReceipt:
         expected_security_code = "".join(ecf_signature[0].text.split())[:6] if ecf_signature else ""
         if not rfce_codes or (rfce_codes[0].text or "").strip() != expected_security_code:
             raise ECFWorkflowError("El código de seguridad del RFCE no corresponde al e-CF firmado.")
-        token = DGIIAuthenticator(config, certificate).authenticate().token
-    except ECFWorkflowError:
-        raise
+        stage = "autenticar con DGII"
+        token = authenticated_token or DGIIAuthenticator(config, certificate).authenticate().token
+    except ECFError as exc:
+        raise ECFWorkflowError(f"No se pudo {stage}: {exc}") from exc
     except Exception as exc:
-        raise ECFWorkflowError("No se pudo verificar el RFCE firmado o autenticar con DGII.") from exc
+        import logging
+        logging.getLogger(__name__).exception("RFCE_PRE_SEND_FAILED record=%s stage=%s", record.pk, stage)
+        raise ECFWorkflowError(f"No se pudo {stage} ({type(exc).__name__}). Revisa el detalle RFCE_PRE_SEND_FAILED en el log del servidor.") from exc
 
     rnc = (record.company.rnc or "").strip()
     registry = _rfce_registry_for_environment(record.environment)

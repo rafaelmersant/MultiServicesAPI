@@ -144,6 +144,7 @@ class ElectronicInvoice(models.Model):
     updated_at = models.DateTimeField(auto_now=True)
     payload = models.JSONField(default=dict, blank=True)
     checkout_in_progress = models.BooleanField(default=False)
+    automatic_retry_at = models.DateTimeField(null=True, blank=True)
     raw_xml = models.TextField(blank=True)
     signed_xml = models.TextField(blank=True)
     representation_pdf = models.FileField(upload_to="ecf/representations/", blank=True)
