@@ -584,15 +584,24 @@ class ECFSequenceViewSet(ModelViewSet):
     http_method_names = ("get", "post", "head", "options")
 
     def get_queryset(self):
+        groups = ElectronicInvoiceSequence.objects.filter(company_id=self.request.user.company_id).values_list(
+            'environment', 'document_type').distinct()
+        for environment, document_type in list(groups):
+            ElectronicInvoiceSequence.sync_active(self.request.user.company_id, environment, document_type)
         return ElectronicInvoiceSequence.objects.filter(
             company_id=self.request.user.company_id
         ).order_by("document_type", "id")
 
     def perform_create(self, serializer):
-        serializer.save(
-            company_id=self.request.user.company_id,
-            created_user=self.request.user.email,
-        )
+        from administration.models import Company
+        with transaction.atomic():
+            Company.objects.select_for_update().get(pk=self.request.user.company_id)
+            sequence = serializer.save(
+                company_id=self.request.user.company_id,
+                created_user=self.request.user.email,
+            )
+            ElectronicInvoiceSequence.sync_active(sequence.company_id, sequence.environment, sequence.document_type)
+            sequence.refresh_from_db()
 
 
 def _used_encfs_for_sequence(sequence):

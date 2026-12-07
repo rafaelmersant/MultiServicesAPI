@@ -39,6 +39,7 @@ class ElectronicInvoiceSequence(models.Model):
     authorization_reference = models.CharField(max_length=200, blank=True)
     due_date = models.DateField(null=True, blank=True)
     active = models.BooleanField(default=False)
+    queued = models.BooleanField(default=False, editable=False)
     creation_date = models.DateTimeField(auto_now_add=True)
     created_user = models.EmailField(null=True, blank=True)
 
@@ -52,6 +53,34 @@ class ElectronicInvoiceSequence(models.Model):
             ),
         ]
 
+    @classmethod
+    def sync_active(cls, company_id, environment, document_type):
+        """Serialize range changes on the company row, including empty groups."""
+        with transaction.atomic():
+            Company.objects.select_for_update().get(pk=company_id)
+            cls._sync_active_locked(company_id, environment, document_type)
+
+    @classmethod
+    def _sync_active_locked(cls, company_id, environment, document_type):
+        from .issuance import validate_sequence
+        rows = list(cls.objects.select_for_update().filter(company_id=company_id,
+            environment=environment, document_type=document_type).order_by('authorized_start', 'pk'))
+        winner = None
+        for row in rows:
+            eligible = row.active or row.queued
+            try:
+                validate_sequence(row, require_active=False)
+            except ValueError:
+                eligible = False
+            if row.current is not None and row.authorized_end is not None and row.current >= row.authorized_end:
+                eligible = False
+            active = bool(eligible and winner is None)
+            queued = bool(eligible and not active)
+            if active:
+                winner = row.pk
+            if (row.active, row.queued) != (active, queued):
+                cls.objects.filter(pk=row.pk).update(active=active, queued=queued)
+
     def allocate_encf(self) -> str:
         """Atomically reserve the next number in a configured DGII range.
 
@@ -63,6 +92,7 @@ class ElectronicInvoiceSequence(models.Model):
             raise ValueError("El tipo e-CF debe tener dos dígitos.")
 
         with transaction.atomic():
+            Company.objects.select_for_update().get(pk=self.company_id)
             sequence = type(self).objects.select_for_update().get(pk=self.pk)
             if not sequence.active:
                 raise ValueError("La secuencia e-CF no está activa.")
@@ -92,8 +122,10 @@ class ElectronicInvoiceSequence(models.Model):
                 raise RuntimeError(
                     "La secuencia cambió mientras se reservaba; vuelve a intentarlo."
                 )
+            type(self)._sync_active_locked(sequence.company_id, sequence.environment, sequence.document_type)
 
         self.current = next_value
+        self.refresh_from_db(fields=('active', 'queued'))
         return f"E{sequence.document_type}{next_value:010d}"
 
     def __str__(self) -> str:

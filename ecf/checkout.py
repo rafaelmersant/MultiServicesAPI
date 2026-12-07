@@ -47,6 +47,7 @@ def _reserve(record):
             raise ECFWorkflowError("La venta ya tiene NCF; no se reservará otro.")
         locked.invoice = source
         _linked_sale_values(locked)  # Stop inconsistent sales before consuming a number.
+        ElectronicInvoiceSequence.sync_active(record.company_id, 'prod', record.document_type)
         sequence = ElectronicInvoiceSequence.objects.filter(
             company_id=record.company_id, environment="prod", document_type=record.document_type,
             active=True, authorized_start__isnull=False, authorized_end__isnull=False,

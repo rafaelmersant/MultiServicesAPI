@@ -3,9 +3,9 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 
-def validate_sequence(sequence):
+def validate_sequence(sequence, *, require_active=True):
     today = datetime.now(ZoneInfo("America/Santo_Domingo")).date()
-    if not sequence.active:
+    if require_active and not sequence.active:
         raise ValueError("La secuencia e-CF no está activa.")
     start, end = sequence.authorized_start, sequence.authorized_end
     if start is None or end is None:
@@ -28,7 +28,8 @@ def validate_production_record(record):
     if not record.sequence_id or not record.encf:
         raise ValueError("Producción requiere un e-NCF de un rango DGII autorizado.")
     sequence = record.sequence
-    validate_sequence(sequence)
+    # Active controls NEW allocations, not processing an already reserved e-NCF.
+    validate_sequence(sequence, require_active=False)
     if (sequence.company_id, sequence.environment, sequence.document_type) != (
         record.company_id, record.environment, record.document_type,
     ):
@@ -38,6 +39,8 @@ def validate_production_record(record):
         raise ValueError("El e-NCF no tiene el formato esperado.")
     if not sequence.authorized_start <= int(record.encf[3:]) <= sequence.authorized_end:
         raise ValueError("El e-NCF está fuera del rango autorizado.")
+    if not sequence.active and (sequence.current is None or int(record.encf[3:]) > sequence.current):
+        raise ValueError("El e-NCF no fue reservado en esta secuencia inactiva.")
     if record.invoice_id and (record.invoice.ncf or "").strip() not in {"", record.encf}:
         raise ValueError("La venta ya tiene un NCF; no se puede emitir otro comprobante para ella.")
 
