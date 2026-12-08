@@ -344,10 +344,12 @@ def _linked_sale_values(record: ElectronicInvoice) -> dict[str, str]:
                     f"El indicador de facturación de la línea {index} no coincide con el ITBIS guardado."
                 )
             values[code_key] = str(code)
-            tax = _money(tax)
+            # Keep the saved line precision until the fiscal totals are summed.
+            # Rounding every item to cents first accumulates differences against
+            # the sale header, which sums three-decimal ITBIS amounts.
             if discount:
                 rate = {1: Decimal("0.18"), 2: Decimal("0.16")}[code]
-                tax = _money(net * rate / (1 + rate) if inclusive else net * rate)
+                tax = net * rate / (1 + rate) if inclusive else net * rate
             base = net - tax if inclusive else net
             tax_by_code[code] += tax
 

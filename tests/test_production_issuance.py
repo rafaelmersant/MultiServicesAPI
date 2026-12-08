@@ -120,10 +120,37 @@ def test_tenth_item_discount_has_matching_distribution_and_net_tax(document_type
     assert last.findtext('TablaSubDescuento/SubDescuento/MontoSubDescuento') == '200.00'
     assert len(last.findall('TablaSubDescuento/SubDescuento')) == 1
     assert root.findtext('./Encabezado/Totales/MontoTotal') == '5375.00'
-    # XML totals sum each item's ITBIS rounded to cents; the legacy header
-    # sums the three-decimal amounts before rounding (one-cent difference).
-    assert root.findtext('./Encabezado/Totales/TotalITBIS') == '819.91'
+    assert root.findtext('./Encabezado/Totales/TotalITBIS') == '819.92'
     assert record.invoice.discount == Decimal('200')
+
+
+@pytest.mark.parametrize('header_tax,valid', [('162.55', True), ('162.00', False)])
+def test_many_three_decimal_lines_round_only_after_summing(header_tax, valid):
+    from lxml import etree
+    record, template = sale_record()
+    record.document_type = record.sequence.document_type = '32'
+    record.encf = 'E320000000001'
+    rows = [('1','80','12.203'), ('2','185','56.441'), ('5','10','7.627'),
+            ('3','5','2.288'), ('2','9','2.746'), ('2','11','3.356'),
+            ('2','5','1.525'), ('1','65','9.915'), ('1','200.60','30.600'),
+            ('1','10','1.525'), ('2','25','7.627'), ('1','175','26.695')]
+    details = [SimpleNamespace(quantity=Decimal(q),price=Decimal(p),itbis=Decimal(t),
+               discount=Decimal('0'),product=template.product) for q,p,t in rows]
+    record.invoice.subtotal = Decimal('1065.60')
+    record.invoice.discount = Decimal('0')
+    record.invoice.itbis = Decimal(header_tax)
+    with patch('sales.models.InvoicesDetail.objects.filter') as query:
+        query.return_value.select_related.return_value.order_by.return_value = details
+        if not valid:
+            with pytest.raises(ECFWorkflowError, match='ITBIS de las líneas'):
+                build_unsigned_xml(record)
+            return
+        root = etree.fromstring(build_unsigned_xml(record))
+    assert root.findtext('./Encabezado/Totales/TotalITBIS') == '162.55'
+    assert root.findtext('./Encabezado/Totales/TotalITBIS1') == '162.55'
+    assert root.findtext('./Encabezado/Totales/MontoGravadoI1') == '903.05'
+    assert root.findtext('./Encabezado/Totales/MontoTotal') == '1065.60'
+    assert [str(row.itbis) for row in details] == [row[2] for row in rows]
 
 
 def test_mixed_exempt_and_taxed_lines_preserve_total_and_explicit_treatment():
