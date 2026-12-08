@@ -17,6 +17,8 @@ class ECFAdminOrOwnerPermission(BasePermission):
 
 class ECFCompanyAccessPermission(ECFAdminOrOwnerPermission):
     def has_permission(self, request, view):
+        if getattr(view, 'action', '') == 'retry_rejected':
+            return bool(request.user and request.user.is_authenticated and getattr(request.user, 'role', None) in {'Admin', 'Owner', 'Caja'})
         if request.method in {"GET", "HEAD", "OPTIONS"}:
             return bool(request.user and request.user.is_authenticated)
         if getattr(view, "action", "") in {"customer_fiscal_id", "checkout_sale", "retry_checkout_once", "reserve_encf", "build_xml", "sign", "build_rfce", "sign_rfce", "send_rfce", "send", "query_result", "query_rfce", "authorize_rfce_retry", "build_representation", "update_draft"}:

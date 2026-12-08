@@ -219,6 +219,15 @@ class ElectronicInvoice(models.Model):
         return self.encf or f'{self.company_id}: {self.document_type}'
 
 
+class ElectronicInvoiceAttempt(models.Model):
+    """Immutable application snapshot before explicitly replacing a rejected e-CF."""
+    electronic_invoice = models.ForeignKey(ElectronicInvoice, on_delete=models.PROTECT, related_name='previous_attempts')
+    encf = models.CharField(max_length=13)
+    snapshot = models.JSONField()
+    actor = models.CharField(max_length=254)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
 class ReceivedElectronicDocument(models.Model):
     """e-CF or commercial response received through the public DGII routes."""
 
