@@ -249,6 +249,13 @@ def _linked_sale_values(record: ElectronicInvoice) -> dict[str, str]:
         raise ECFWorkflowError("La factura fuente no contiene líneas de detalle.")
 
     values: dict[str, str] = dict(record.payload or {})
+    # The saved sale is authoritative for item discounts, including their
+    # mandatory distribution table; do not retain stale override components.
+    for key in list(values):
+        if re.sub(r"\[\d+\]", "", str(key)).strip() in {
+            "DescuentoMonto", "TipoSubDescuento", "SubDescuentoPorcentaje", "MontoSubDescuento",
+        }:
+            values.pop(key)
     values.update(
         {
             "Version": "1.0",
@@ -362,6 +369,8 @@ def _linked_sale_values(record: ElectronicInvoice) -> dict[str, str]:
         )
         if discount:
             values[f"DescuentoMonto[{index}]"] = _amount_text(discount)
+            values[f"TipoSubDescuento[{index}][1]"] = "$"
+            values[f"MontoSubDescuento[{index}][1]"] = _amount_text(discount)
         # Product.measure is the legacy warehouse/location field ("Almacen"),
         # not a DGII unit code. Keep only explicitly supplied fiscal units.
 

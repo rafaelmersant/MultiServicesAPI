@@ -80,10 +80,50 @@ def test_discounted_sale_builds_valid_xml_from_empty_payload_without_changing_sa
         xml = build_unsigned_xml(record)
     assert b"<MontoTotal>216.00</MontoTotal>" in xml
     assert b"<DescuentoMonto>20.00</DescuentoMonto>" in xml
+    assert b"<TipoSubDescuento>$</TipoSubDescuento>" in xml
+    assert b"<MontoSubDescuento>20.00</MontoSubDescuento>" in xml
     assert b"<MontoItem>216.00</MontoItem>" in xml
     assert b"<TotalITBIS>32.95</TotalITBIS>" in xml
     assert b"<FechaVencimientoSecuencia>31-12-2099</FechaVencimientoSecuencia>" in xml
     assert record.invoice.ncf == "" and record.invoice.subtotal == Decimal("236")
+
+
+@pytest.mark.parametrize('document_type', ['31', '32'])
+def test_tenth_item_discount_has_matching_distribution_and_net_tax(document_type):
+    from lxml import etree
+    record, template = sale_record()
+    record.document_type = record.sequence.document_type = document_type
+    record.encf = f'E{document_type}0000000001'
+    amounts = [('1','295'), ('1','875'), ('1','135'), ('1','210'), ('2','55'),
+               ('1','675'), ('1','75'), ('2','55'), ('1','100'), ('2','1495')]
+    details = []
+    for index, (quantity, price) in enumerate(amounts, 1):
+        gross = Decimal(quantity) * Decimal(price)
+        details.append(SimpleNamespace(quantity=Decimal(quantity), price=Decimal(price),
+            itbis=(gross * Decimal('0.18') / Decimal('1.18')).quantize(Decimal('0.001')),
+            discount=Decimal('200') if index == 10 else Decimal('0'), product=template.product))
+    record.invoice.subtotal = Decimal('5575')
+    record.invoice.discount = Decimal('200')
+    record.invoice.itbis = Decimal('819.92')
+    record.payload = {'DescuentoMonto[1]': '999', 'TipoSubDescuento[1][1]': '%',
+                      'SubDescuentoPorcentaje[1][1]': '50', 'MontoSubDescuento[1][1]': '999'}
+    with patch('sales.models.InvoicesDetail.objects.filter') as query:
+        query.return_value.select_related.return_value.order_by.return_value = details
+        root = etree.fromstring(build_unsigned_xml(record))
+    items = root.findall('./DetallesItems/Item')
+    assert len(items) == 10
+    assert all(item.find('TablaSubDescuento') is None and item.find('DescuentoMonto') is None for item in items[:9])
+    last = items[9]
+    assert last.findtext('DescuentoMonto') == '200.00'
+    assert last.findtext('MontoItem') == '2790.00'
+    assert last.findtext('TablaSubDescuento/SubDescuento/TipoSubDescuento') == '$'
+    assert last.findtext('TablaSubDescuento/SubDescuento/MontoSubDescuento') == '200.00'
+    assert len(last.findall('TablaSubDescuento/SubDescuento')) == 1
+    assert root.findtext('./Encabezado/Totales/MontoTotal') == '5375.00'
+    # XML totals sum each item's ITBIS rounded to cents; the legacy header
+    # sums the three-decimal amounts before rounding (one-cent difference).
+    assert root.findtext('./Encabezado/Totales/TotalITBIS') == '819.91'
+    assert record.invoice.discount == Decimal('200')
 
 
 def test_mixed_exempt_and_taxed_lines_preserve_total_and_explicit_treatment():
