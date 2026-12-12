@@ -1,6 +1,6 @@
 """Explicit replacement of a rejected sale's e-CF; never reuse its fiscal number."""
 from django.core.serializers.json import DjangoJSONEncoder
-from django.db import transaction
+from django.db import connections, transaction
 from django.forms.models import model_to_dict
 import json
 
@@ -10,6 +10,13 @@ from .checkout import run_checkout
 
 
 def retry_rejected(record, confirm_encf, actor):
+    # Verify deployment before changing or allocating any fiscal document.
+    connection = connections[record._state.db or 'default']
+    if ElectronicInvoiceAttempt._meta.db_table not in connection.introspection.table_names():
+        raise ECFWorkflowError(
+            'Falta aplicar la migración 0014 del backend para guardar el historial de reintentos. '
+            'Ejecuta python manage.py migrate y reinicia Gunicorn. No se ha reemitido la factura.'
+        )
     with transaction.atomic():
         locked = ElectronicInvoice.objects.select_for_update().select_related('company', 'invoice__customer', 'sequence').get(pk=record.pk)
         if (locked.environment != 'prod' or locked.document_type not in {'31', '32'} or not locked.invoice_id

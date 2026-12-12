@@ -63,6 +63,13 @@ with patch('ecf.rejected_retry._settings_for_record'), patch('ecf.rejected_retry
         pending,message=retry_rejected(result,result.encf,'tester2')
     assert pending.status=='draft' and 'DGII unavailable' in pending.last_error
     assert ElectronicInvoiceAttempt.objects.count()==2
+    from django.db import connection
+    before = ElectronicInvoice.objects.values().get(pk=pending.pk)
+    with patch.object(connection.introspection,'table_names',return_value=[]):
+        try: retry_rejected(pending,pending.encf,'tester3')
+        except ECFWorkflowError as exc: assert '0014' in str(exc) and 'migrate' in str(exc)
+        else: raise AssertionError('Missing history migration was ignored')
+    assert ElectronicInvoice.objects.values().get(pk=pending.pk)==before
 print('PASS: rejected retry preflight, archive, new number, no duplicate sale, resumable failure')
 '''
     env = dict(os.environ, TEST_RETRY_DATABASE=str(tmp_path / 'rejected.sqlite3'))

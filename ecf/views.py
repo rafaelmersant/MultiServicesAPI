@@ -481,6 +481,10 @@ class ECFCompanyViewSet(ModelViewSet):
                 str(getattr(request.user, 'email', '') or request.user.pk))
         except (ECFWorkflowError, ValueError) as exc:
             raise ValidationError({'ecf': str(exc)}) from exc
+        except Exception as exc:
+            import logging
+            logging.getLogger(__name__).exception('ECF_REJECTED_RETRY_FAILED record=%s', record.pk)
+            raise ValidationError({'ecf': 'No se pudo completar el reintento. Revisa el estado actual del comprobante y la entrada ECF_REJECTED_RETRY_FAILED en el log de Gunicorn para identificar la causa.'}) from exc
         return Response({'record': self.get_serializer(record).data, 'message': message,
             'outcome': 'accepted' if record.status in {'accepted', 'accepted_conditional'} else 'rejected' if record.status == 'rejected' else 'processing'})
 
