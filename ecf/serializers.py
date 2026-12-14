@@ -8,6 +8,7 @@ class ElectronicInvoiceSerializer(serializers.ModelSerializer):
     invoice_total = serializers.SerializerMethodField()
     certification_attempt = serializers.SerializerMethodField()
     representation_identity_current = serializers.SerializerMethodField()
+    previous_attempts = serializers.SerializerMethodField()
 
     class Meta:
         model = ElectronicInvoice
@@ -34,6 +35,7 @@ class ElectronicInvoiceSerializer(serializers.ModelSerializer):
             "has_signed_rfce_xml",
             "has_representation_pdf",
             "representation_identity_current",
+            "previous_attempts",
             "rfce_status",
             "rfce_code",
             "rfce_status_text",
@@ -97,6 +99,27 @@ class ElectronicInvoiceSerializer(serializers.ModelSerializer):
 
     def get_has_payload(self, instance):
         return bool(instance.payload)
+
+    def get_previous_attempts(self, instance):
+        rows = []
+        for attempt in instance.previous_attempts.all():
+            snapshot = attempt.snapshot or {}
+            rows.append({
+                'id': f'attempt-{attempt.pk}', 'attempt_id': attempt.pk, 'record_id': instance.pk,
+                'is_archived': True, 'encf': attempt.encf,
+                'environment': snapshot.get('environment', instance.environment),
+                'document_type': snapshot.get('document_type', instance.document_type),
+                'invoice': instance.invoice_id,
+                'invoice_sequence': instance.invoice.sequence if instance.invoice_id else None,
+                'creation_date': snapshot.get('creation_date') or attempt.created_at.isoformat(),
+                'status': snapshot.get('status', 'rejected'), 'dgii_code': snapshot.get('dgii_code'),
+                'dgii_status': snapshot.get('dgii_status', ''), 'dgii_messages': snapshot.get('dgii_messages', []),
+                'rfce_messages': snapshot.get('rfce_messages', []), 'last_error': snapshot.get('last_error', ''),
+                'track_id': snapshot.get('track_id'), 'replaced_by_encf': instance.encf,
+                'has_signed_xml': bool(snapshot.get('signed_xml')),
+                'has_rfce_xml': bool(snapshot.get('signed_rfce_xml') or snapshot.get('rfce_xml')),
+            })
+        return rows
 
     def get_has_unsigned_xml(self, instance):
         return bool(instance.raw_xml)

@@ -47,10 +47,51 @@ class ECFCompanyViewSet(ModelViewSet):
     def get_queryset(self):
         return ElectronicInvoice.objects.filter(
             company_id=self.request.user.company_id
-        ).select_related("invoice", "sequence")
+        ).select_related("invoice", "sequence").prefetch_related('previous_attempts')
 
     def get_serializer_class(self):
         return ElectronicInvoiceSerializer
+
+    @action(detail=False, methods=('get',), url_path='audit-encf')
+    def audit_encf(self, request):
+        import re
+        from types import SimpleNamespace
+        from administration.models import Company
+        from .models import ElectronicInvoiceAttempt
+        from .recovery import transport_record
+        encf = str(request.query_params.get('encf', '')).strip().upper()
+        if not re.fullmatch(r'E(?:31|32)\d{10}', encf):
+            raise ValidationError('Digita un e-NCF E31/E32 completo para verificarlo.')
+        sources = []
+        for record in self.get_queryset().filter(environment='prod', encf=encf):
+            sources.append({'source': 'Registro actual', 'status': record.dgii_status or record.status,
+                'invoice_sequence': record.invoice.sequence if record.invoice_id else None,
+                'track_id': record.track_id})
+        for attempt in ElectronicInvoiceAttempt.objects.filter(electronic_invoice__company_id=request.user.company_id,
+                electronic_invoice__environment='prod', encf=encf).select_related('electronic_invoice__invoice'):
+            snapshot = attempt.snapshot or {}
+            record = attempt.electronic_invoice
+            sources.append({'source': 'Intento anterior archivado', 'status': snapshot.get('dgii_status') or snapshot.get('status'),
+                'invoice_sequence': record.invoice.sequence if record.invoice_id else None,
+                'track_id': snapshot.get('track_id'), 'replaced_by_encf': record.encf})
+        warning = ''
+        try:
+            company = Company.objects.get(pk=request.user.company_id)
+            for rfce in ((False, True) if encf[1:3] == '32' else (False,)):
+                journal = transport_record(SimpleNamespace(company=company, encf=encf), rfce=rfce)
+                if journal:
+                    sources.append({'source': 'Registro de transporte RFCE' if rfce else 'Registro de transporte e-CF',
+                        'status': journal.get('dgii_status') or journal.get('status'), 'track_id': journal.get('track_id')})
+        except Exception:
+            import logging
+            logging.getLogger(__name__).exception('ECF_NUMBER_AUDIT_FAILED company=%s encf=%s', request.user.company_id, encf)
+            warning = 'No se pudo revisar el registro privado de transporte; la comprobación está incompleta.'
+        number = int(encf[3:])
+        ranges = list(ElectronicInvoiceSequence.objects.filter(company_id=request.user.company_id, environment='prod',
+            document_type=encf[1:3], authorized_start__lte=number, authorized_end__gte=number).values('authorized_start', 'authorized_end', 'current'))
+        return Response({'encf': encf, 'sources': sources, 'ranges': ranges, 'warning': warning,
+            'message': 'Se encontró evidencia local para este e-NCF.' if sources else 'No se encontró un documento ni un envío en los registros locales revisados. Esto no confirma que el e-NCF esté libre; requiere conciliación.',
+            'read_only': True})
 
     @action(detail=False, methods=("get", "post"), url_path="customer-fiscal-id")
     def customer_fiscal_id(self, request):
@@ -307,6 +348,25 @@ class ECFCompanyViewSet(ModelViewSet):
         record.raw_xml = xml_data.decode("utf-8")
         record.save(update_fields=("raw_xml", "updated_at"))
         return Response(self.get_serializer(record).data)
+
+    @action(detail=True, methods=("get",), url_path="previous-attempt-xml")
+    def previous_attempt_xml(self, request, pk=None):
+        record = self.get_object()
+        attempt_id = request.query_params.get('attempt', '')
+        if not str(attempt_id).isdigit():
+            raise ValidationError('Selecciona un intento anterior válido.')
+        attempt = record.previous_attempts.filter(pk=attempt_id).first()
+        if attempt is None:
+            from rest_framework.exceptions import NotFound
+            raise NotFound('El intento no pertenece a este comprobante.')
+        rfce = request.query_params.get('rfce') == '1'
+        snapshot = attempt.snapshot or {}
+        xml = (snapshot.get('signed_rfce_xml') or snapshot.get('rfce_xml')) if rfce else snapshot.get('signed_xml')
+        if not xml:
+            raise ValidationError('Este intento no contiene el XML solicitado.')
+        response = HttpResponse(xml, content_type='application/xml')
+        response['Content-Disposition'] = f'attachment; filename="{"RFCE" if rfce else "eCF"}-{attempt.encf}-anterior.xml"'
+        return response
 
     @action(detail=True, methods=("get",), url_path="xml")
     def xml(self, request, pk=None):

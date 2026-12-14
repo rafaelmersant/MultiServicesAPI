@@ -49,6 +49,38 @@ with patch('ecf.rejected_retry._settings_for_record'), patch('ecf.rejected_retry
     assert history.encf=='E320000000001' and history.actor=='tester'
     assert history.snapshot['signed_xml']=='<old-signed/>' and history.snapshot['track_id']=='oldtrack'
     assert history.snapshot['dgii_messages'][0]['codigo']==2020
+    from ecf.serializers import ElectronicInvoiceSerializer
+    from ecf.views import ECFCompanyViewSet
+    from rest_framework.test import APIRequestFactory, force_authenticate
+    from types import SimpleNamespace
+    archived=ElectronicInvoiceSerializer().get_previous_attempts(result)
+    assert archived[0]['encf']=='E320000000001' and archived[0]['is_archived']
+    assert archived[0]['track_id']=='oldtrack' and archived[0]['replaced_by_encf']=='E320000000002'
+    assert 'signed_xml' not in archived[0]
+    factory=APIRequestFactory()
+    user=SimpleNamespace(is_authenticated=True,company_id=company.pk,role='Caja')
+    def get(action,params,pk=None,who=user):
+        request=factory.get('/',params)
+        force_authenticate(request,user=who)
+        return ECFCompanyViewSet.as_view({'get':action})(request,**({'pk':pk} if pk else {}))
+    original=ElectronicInvoice.objects.values().get(pk=result.pk)
+    with patch('ecf.recovery.transport_record',return_value=None):
+        audit=get('audit_encf',{'encf':'E320000000001'})
+        assert audit.status_code==200 and audit.data['read_only']
+        assert audit.data['sources'][0]['source']=='Intento anterior archivado'
+        current=get('audit_encf',{'encf':result.encf})
+        assert current.data['sources'][0]['source']=='Registro actual'
+        missing=get('audit_encf',{'encf':'E320000000009'})
+        assert not missing.data['sources'] and missing.data['ranges']
+        assert 'no confirma' in missing.data['message']
+        outsider=Company.objects.create(name='OUTSIDE TEST COMPANY')
+        outside=get('audit_encf',{'encf':'E320000000001'},who=SimpleNamespace(is_authenticated=True,company_id=outsider.pk,role='Caja'))
+        assert not outside.data['sources'] and not outside.data['ranges']
+    xml=get('previous_attempt_xml',{'attempt':history.pk},pk=result.pk)
+    assert xml.status_code==200 and xml.content==b'<old-signed/>'
+    bad=get('previous_attempt_xml',{'attempt':999999},pk=result.pk)
+    assert bad.status_code==404
+    assert ElectronicInvoice.objects.values().get(pk=result.pk)==original
     source.refresh_from_db()
     assert source.subtotal==100 and source.discount==5
     assert str(source.itbis)=='14.490000' and source.discount==5 and not source.ncf
