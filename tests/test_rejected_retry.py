@@ -30,8 +30,11 @@ source=InvoicesHeader.objects.create(sequence=1,company=company,customer=custome
 old_sequence=ElectronicInvoiceSequence.objects.create(company=company,environment='prod',document_type='32',authorized_start=1,authorized_end=1,current=1,active=False,authorization_reference='OLD')
 row=ElectronicInvoice.objects.create(company=company,invoice=source,environment='prod',document_type='32',status='rejected',encf='E320000000001',sequence=old_sequence,
     raw_xml='<old/>',signed_xml='<old-signed/>',xml_hash='oldhash',track_id='oldtrack',dgii_code=2,dgii_status='Rechazado',dgii_messages=[{'codigo':2020,'valor':'TablaSubDescuento inválida'}])
-with patch('ecf.rejected_retry._settings_for_record'), patch('ecf.rejected_retry._linked_sale_values'):
-    try: retry_rejected(row,row.encf,'tester')
+def non_reusable(record):
+    record.dgii_sequence_used=True
+    record.save(update_fields=['dgii_sequence_used'])
+with patch('ecf.rejected_retry._settings_for_record'), patch('ecf.rejected_retry._linked_sale_values'), patch('ecf.rejected_retry.refresh_rejection_status',side_effect=non_reusable):
+    try: retry_rejected(row,row.encf,'tester',mode='new')
     except ECFWorkflowError as exc: assert 'rango' in str(exc)
     else: raise AssertionError('Missing range was ignored')
     row.refresh_from_db()
@@ -43,7 +46,7 @@ with patch('ecf.rejected_retry._settings_for_record'), patch('ecf.rejected_retry
         _reserve(record)
         record.status='accepted'; record.save(update_fields=['status'])
     with patch('ecf.rejected_retry.run_checkout',side_effect=process), patch('ecf.checkout._linked_sale_values'):
-        result,message=retry_rejected(row,'E320000000001','tester')
+        result,message=retry_rejected(row,'E320000000001','tester',mode='new')
     assert result.encf=='E320000000002' and result.status=='accepted'
     history=ElectronicInvoiceAttempt.objects.get()
     assert history.encf=='E320000000001' and history.actor=='tester'
@@ -92,7 +95,7 @@ with patch('ecf.rejected_retry._settings_for_record'), patch('ecf.rejected_retry
     # A subsequent network failure keeps the new attempt resumable and the old snapshot.
     result.status='rejected'; result.dgii_code=2; result.save()
     with patch('ecf.rejected_retry.run_checkout',side_effect=RuntimeError('DGII unavailable')):
-        pending,message=retry_rejected(result,result.encf,'tester2')
+        pending,message=retry_rejected(result,result.encf,'tester2',mode='new')
     assert pending.status=='draft' and 'DGII unavailable' in pending.last_error
     assert ElectronicInvoiceAttempt.objects.count()==2
     from django.db import connection
@@ -102,6 +105,49 @@ with patch('ecf.rejected_retry._settings_for_record'), patch('ecf.rejected_retry
         except ECFWorkflowError as exc: assert '0014' in str(exc) and 'migrate' in str(exc)
         else: raise AssertionError('Missing history migration was ignored')
     assert ElectronicInvoice.objects.values().get(pk=pending.pk)==before
+    # A reused E31 can come from an exhausted range and must not consume another number.
+    from datetime import date
+    same_source=InvoicesHeader.objects.create(sequence=2,company=company,customer=customer,creationDate=timezone.now(),createdUser='test@example.test',subtotal=100,discount=5,itbis=14.49)
+    same_sequence=ElectronicInvoiceSequence.objects.create(company=company,environment='prod',document_type='31',authorized_start=1,authorized_end=1,current=1,active=False,due_date=date(2099,12,31),authorization_reference='OLD E31')
+    same=ElectronicInvoice.objects.create(company=company,invoice=same_source,environment='prod',document_type='31',status='rejected',encf='E310000000001',sequence=same_sequence,
+        raw_xml='<old31/>',signed_xml='<old31-signed/>',xml_hash='old31hash',track_id='old31track',dgii_code=2,dgii_status='Rechazado')
+    def reusable(record):
+        record.dgii_sequence_used=False
+        record.save(update_fields=['dgii_sequence_used'])
+    counts=list(ElectronicInvoiceSequence.objects.values_list('pk','current'))
+    total=ElectronicInvoiceAttempt.objects.count()
+    with patch('ecf.rejected_retry.refresh_rejection_status',side_effect=reusable):
+        checked,message=retry_rejected(same,same.encf,'tester')
+        assert checked.dgii_sequence_used is False and checked.status=='rejected'
+        assert ElectronicInvoiceAttempt.objects.count()==total
+        deferred,message=retry_rejected(same,same.encf,'tester',mode='new')
+        assert deferred.status=='rejected' and 'conservar' in message
+        assert ElectronicInvoiceAttempt.objects.count()==total
+        def reuse_process(record):
+            assert record.status=='draft' and record.encf=='E310000000001' and record.sequence_id==same_sequence.pk
+            assert record.rejected_retry_authorized and record.track_id is None and not record.signed_xml
+            _reserve(record)
+            record.status='accepted'; record.rejected_retry_authorized=False; record.signed_xml='<resigned31/>'
+            record.save()
+        with patch('ecf.rejected_retry.run_checkout',side_effect=reuse_process):
+            reused,message=retry_rejected(same,same.encf,'tester',mode='same')
+        assert reused.encf=='E310000000001' and reused.status=='accepted'
+        assert list(ElectronicInvoiceSequence.objects.values_list('pk','current'))==counts
+        archived=ElectronicInvoiceAttempt.objects.order_by('-pk').first()
+        assert archived.snapshot['retry_mode']=='same' and archived.snapshot['track_id']=='old31track'
+        assert archived.snapshot['dgii_sequence_used'] is False
+    reused.status='rejected'; reused.dgii_code=2; reused.save()
+    with patch('ecf.rejected_retry.refresh_rejection_status',side_effect=non_reusable):
+        blocked,message=retry_rejected(reused,reused.encf,'tester',mode='same')
+        assert blocked.status=='rejected' and 'utilizada' in message
+    def unknown(record):
+        record.dgii_sequence_used=None
+        record.save(update_fields=['dgii_sequence_used'])
+    with patch('ecf.rejected_retry.refresh_rejection_status',side_effect=unknown):
+        blocked,message=retry_rejected(reused,reused.encf,'tester',mode='same')
+        assert blocked.status=='rejected' and 'no confirmó' in message
+    assert ElectronicInvoiceAttempt.objects.count()==total+1
+    assert list(ElectronicInvoiceSequence.objects.values_list('pk','current'))==counts
 print('PASS: rejected retry preflight, archive, new number, no duplicate sale, resumable failure')
 '''
     env = dict(os.environ, TEST_RETRY_DATABASE=str(tmp_path / 'rejected.sqlite3'))

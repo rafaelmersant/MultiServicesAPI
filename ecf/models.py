@@ -197,6 +197,8 @@ class ElectronicInvoice(models.Model):
     xml_hash = models.CharField(max_length=64, blank=True)
     track_id = models.CharField(max_length=64, null=True, blank=True, unique=True)
     dgii_code = models.PositiveSmallIntegerField(null=True, blank=True)
+    dgii_sequence_used = models.BooleanField(null=True, blank=True)
+    rejected_retry_authorized = models.BooleanField(default=False, editable=False)
     dgii_status = models.CharField(max_length=32, blank=True)
     dgii_messages = models.JSONField(default=list, blank=True)
     portal_result = models.CharField(max_length=16, blank=True)

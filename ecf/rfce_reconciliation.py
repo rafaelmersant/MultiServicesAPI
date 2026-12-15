@@ -71,7 +71,7 @@ def query_parameters(record):
     return dict(rnc=identity[0], encf=identity[1], security_code=security)
 
 
-def apply_consultation(record, result, release_stale=False):
+def apply_consultation(record, result, release_stale=False, *, allow_rejected=False):
     expected = {1: ('accepted', 'aceptado'), 2: ('rejected', 'rechazado'), 4: ('accepted_conditional', 'aceptado condicional')}
     code = result['codigo']
     if code not in expected:
@@ -86,7 +86,7 @@ def apply_consultation(record, result, release_stale=False):
         raise ECFWorkflowError('La consulta devolvió mensajes inválidos.')
     with transaction.atomic():
         locked = ElectronicInvoice.objects.select_for_update().select_related('company').get(pk=record.pk)
-        if locked.status not in {'ready', 'uncertain'}:
+        if locked.status not in ({'ready', 'uncertain', 'rejected'} if allow_rejected else {'ready', 'uncertain'}):
             return 'skip'
         if locked.checkout_in_progress and not (release_stale and locked.updated_at < timezone.now() - timedelta(minutes=10)):
             return 'busy'
@@ -100,7 +100,7 @@ def apply_consultation(record, result, release_stale=False):
             raise ECFWorkflowError('Falta el registro local del intento; conservar respuesta y revisar.')
         _rfce_registry_for_environment('prod').mark_result(
             rnc=(locked.company.rnc or '').strip(), encf=locked.encf, code=code,
-            status=result['estado'], sequence_used=result.get('secuenciaUtilizada'),
+            status=result['estado'], sequence_used=result.get('secuenciaUtilizada') if type(result.get('secuenciaUtilizada')) is bool else None,
             notes='Conciliado mediante consulta RFCE DGII (GET), sin reenvío.',
         )
         locked.status = locked.rfce_status = target
@@ -109,11 +109,12 @@ def apply_consultation(record, result, release_stale=False):
         locked.rfce_messages = locked.dgii_messages = messages
         used = result.get('secuenciaUtilizada')
         locked.rfce_sequence_used = used if isinstance(used, bool) else None
+        locked.dgii_sequence_used = locked.rfce_sequence_used
         locked.rfce_resolved_at = locked.resolved_at = timezone.now()
         locked.checkout_in_progress = False
         locked.last_error = ''
         locked.save(update_fields=('status', 'rfce_status', 'rfce_code', 'dgii_code', 'rfce_status_text',
-                                  'dgii_status', 'rfce_messages', 'dgii_messages', 'rfce_sequence_used',
+                                  'dgii_status', 'dgii_sequence_used', 'rfce_messages', 'dgii_messages', 'rfce_sequence_used',
                                   'rfce_resolved_at', 'resolved_at', 'checkout_in_progress', 'last_error', 'updated_at'))
         link_accepted_sale(locked)
     if target in {'accepted', 'accepted_conditional'}:

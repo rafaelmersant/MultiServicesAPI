@@ -34,7 +34,7 @@ class RFCEReceipt:
     code: int
     status: str
     encf: str
-    sequence_used: bool
+    sequence_used: bool | None
     messages: list[RFCEMessage]
     raw_response: dict[str, Any]
 
@@ -199,7 +199,7 @@ class DGIIRFCEClient:
             code=code,
             status=str(data.get("estado") or ""),
             encf=str(data.get("encf") or ""),
-            sequence_used=bool(data.get("secuenciaUtilizada", False)),
+            sequence_used=data.get("secuenciaUtilizada") if type(data.get("secuenciaUtilizada")) is bool else None,
             messages=messages,
             raw_response=data,
         )

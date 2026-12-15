@@ -26,7 +26,7 @@ class ECFResult:
     status: str
     rnc: str
     encf: str
-    sequence_used: bool
+    sequence_used: bool | None
     reception_date: str
     messages: list
 
@@ -171,7 +171,7 @@ class DGIIReceptionClient:
                 status=str(data.get("estado") or ""),
                 rnc=str(data.get("rnc") or ""),
                 encf=str(data.get("eNCF") or data.get("encf") or ""),
-                sequence_used=bool(data.get("secuenciaUtilizada", False)),
+                sequence_used=data.get("secuenciaUtilizada") if type(data.get("secuenciaUtilizada")) is bool else None,
                 reception_date=str(data.get("fechaRecepcion") or ""),
                 messages=data.get("mensajes") or [],
             )

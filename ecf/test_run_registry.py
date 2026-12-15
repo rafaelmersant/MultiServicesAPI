@@ -158,7 +158,7 @@ class ECFTestRegistry:
         """Reserve a first send, or explicitly retry a DGII-rejected e-NCF.
 
         A retry is allowed only with allow_rejected_retry=True and status
-        'rejected'. The previous registry row is archived as JSON before the
+        'rejected' with sequence_used=False. The previous row is archived before the
         active row is reset, preserving its TrackId and DGII result.
         """
         now = utc_now()
@@ -173,7 +173,8 @@ class ECFTestRegistry:
 
                 if existing is not None:
                     authorized_retry = existing["status"] == "retry_authorized" and existing["xml_sha256"] == digest
-                    if not (authorized_retry or (allow_rejected_retry and existing["status"] == "rejected")):
+                    rejected_retry = allow_rejected_retry and existing['status'] == 'rejected' and existing['sequence_used'] == 0
+                    if not (authorized_retry or rejected_retry):
                         raise DuplicateECFError(
                             f"e-NCF {encf} del RNC {rnc} ya está registrado "
                             f"con estado '{existing['status']}'. "

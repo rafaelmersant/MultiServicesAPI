@@ -757,6 +757,15 @@ def _require_primary_groups_before_rfce(record) -> None:
             )
 
 
+def _allow_rejected_transport_retry(record, registry):
+    if not getattr(record, 'rejected_retry_authorized', False):
+        return False
+    previous = registry.get((record.company.rnc or '').strip(), record.encf)
+    if previous is None or previous.status != 'rejected' or previous.sequence_used is not False:
+        raise ECFWorkflowError('El registro de transporte no confirma un rechazo con secuencia reutilizable. No se reenviará.')
+    return True
+
+
 def send_rfce_record(record: ElectronicInvoice, *, authenticated_token=None, timeout_seconds=None) -> RFCEReceipt:
     if record.document_type != "32" or record.status != ElectronicInvoice.Status.READY:
         raise ECFWorkflowError("El RFCE requiere un e-CF tipo 32 firmado y listo.")
@@ -828,7 +837,11 @@ def send_rfce_record(record: ElectronicInvoice, *, authenticated_token=None, tim
         case_id=f"api-rfce-{record.pk}",
         tipo_ecf="RFCE-32",
         signed_xml=signed_rfce,
+        allow_rejected_retry=_allow_rejected_transport_retry(record, registry),
     )
+    if getattr(record, 'rejected_retry_authorized', False):
+        record.rejected_retry_authorized = False
+        record.save(update_fields=('rejected_retry_authorized',))
     record.rfce_status = RFCEStatus.SENDING
     record.save(update_fields=("rfce_status", "updated_at"))
 
@@ -924,12 +937,13 @@ def send_rfce_record(record: ElectronicInvoice, *, authenticated_token=None, tim
             RFCEStatus.REJECTED: ElectronicInvoice.Status.REJECTED,
         }.get(record.rfce_status, ElectronicInvoice.Status.UNCERTAIN)
         record.dgii_code = receipt.code
+        record.dgii_sequence_used = receipt.sequence_used
         record.dgii_status = receipt.status
         record.dgii_messages = record.rfce_messages
         record.sent_at = record.rfce_sent_at
         record.resolved_at = record.rfce_resolved_at
         record.last_error = ""
-        record.save(update_fields=("status", "dgii_code", "dgii_status", "dgii_messages", "sent_at", "resolved_at", "last_error", "updated_at"))
+        record.save(update_fields=("status", "dgii_code", "dgii_sequence_used", "dgii_status", "dgii_messages", "sent_at", "resolved_at", "last_error", "updated_at"))
         try:
             link_accepted_sale(record)
         except ValueError as exc:
@@ -1120,7 +1134,11 @@ def send_record(record: ElectronicInvoice) -> ReceptionResponse:
         case_id=f"api-electronic-invoice-{record.pk}",
         tipo_ecf=document_type,
         signed_xml=signed_xml,
+        allow_rejected_retry=_allow_rejected_transport_retry(record, registry),
     )
+    if getattr(record, 'rejected_retry_authorized', False):
+        record.rejected_retry_authorized = False
+        record.save(update_fields=('rejected_retry_authorized',))
 
     client = DGIIReceptionClient(
         config.reception_base_url,
@@ -1161,15 +1179,18 @@ def send_record(record: ElectronicInvoice) -> ReceptionResponse:
     return receipt
 
 
-def query_record_result(record: ElectronicInvoice) -> ECFResult:
+def query_record_result(record: ElectronicInvoice, *, allow_rejected=False, timeout_seconds=None) -> ECFResult:
     if not record.track_id or record.status not in {
         ElectronicInvoice.Status.SUBMITTED,
         ElectronicInvoice.Status.PROCESSING,
         ElectronicInvoice.Status.UNCERTAIN,
-    }:
+    } | ({ElectronicInvoice.Status.REJECTED} if allow_rejected else set()):
         raise ECFWorkflowError("El registro no tiene un TrackId pendiente de consulta.")
 
     config = _settings_for_record(record, require_range=False)
+    if timeout_seconds is not None:
+        from dataclasses import replace
+        config = replace(config, request_timeout_seconds=timeout_seconds)
     try:
         certificate = load_pkcs12(config.certificate_path, config.certificate_password)
         token = DGIIAuthenticator(config, certificate).authenticate().token
@@ -1185,6 +1206,12 @@ def query_record_result(record: ElectronicInvoice) -> ECFResult:
         raise ECFWorkflowError("El RNC de la respuesta DGII no coincide con el documento.")
     if result.encf and result.encf != record.encf:
         raise ECFWorkflowError("El e-NCF de la respuesta DGII no coincide con el documento.")
+    if allow_rejected:
+        expected_status = {1: 'aceptado', 2: 'rechazado', 3: 'en proceso', 4: 'aceptado condicional'}
+        if (result.rnc != (record.company.rnc or '').strip() or result.encf != record.encf
+                or result.track_id != record.track_id or result.code not in expected_status
+                or result.status.strip().casefold() != expected_status[result.code]):
+            raise ECFWorkflowError('La respuesta DGII no confirma la identidad y el estado de este intento rechazado.')
 
     status_by_code = {
         1: ElectronicInvoice.Status.ACCEPTED,
@@ -1194,6 +1221,7 @@ def query_record_result(record: ElectronicInvoice) -> ECFResult:
     }
     record.status = status_by_code.get(result.code, ElectronicInvoice.Status.UNCERTAIN)
     record.dgii_code = result.code
+    record.dgii_sequence_used = result.sequence_used
     record.dgii_status = result.status
     record.dgii_messages = result.messages or []
     record.resolved_at = datetime.now().astimezone()
@@ -1202,6 +1230,7 @@ def query_record_result(record: ElectronicInvoice) -> ECFResult:
         update_fields=(
             "status",
             "dgii_code",
+            "dgii_sequence_used",
             "dgii_status",
             "dgii_messages",
             "resolved_at",
