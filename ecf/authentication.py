@@ -23,6 +23,9 @@ class ECFUserAuthentication(BaseAuthentication):
 
     max_age_seconds = 8 * 60 * 60
 
+    def authenticate_header(self, request):
+        return "X-Auth-Token"
+
     def authenticate(self, request):
         token = request.headers.get("X-Auth-Token")
         if not token:

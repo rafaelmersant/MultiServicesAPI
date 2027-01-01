@@ -6,6 +6,7 @@ from django_filters.rest_framework import DjangoFilterBackend
 # Django REST framework
 from rest_framework.filters import SearchFilter, OrderingFilter
 from rest_framework import generics, status
+from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from rest_framework.viewsets import ModelViewSet
 from django.core.signing import dumps
@@ -42,11 +43,14 @@ class UserViewSet(ModelViewSet):
         return serializers.UserSerializer
 
 
-class UserLogin(generics.ListCreateAPIView):
+class UserLogin(generics.CreateAPIView):
     """ User Login view.
 
     POST call that allow to login the users.
     """
+    authentication_classes = []
+    permission_classes = [AllowAny]
+    http_method_names = ["post"]
     serializer_class = serializers.UserSerializer
 
     def post(self, request):
